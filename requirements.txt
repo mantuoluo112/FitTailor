@@ -1,0 +1,4 @@
+# Fit-Tailor 依赖：Streamlit Cloud 部署所需
+# app.py 仅依赖 streamlit（st.image 直接渲染网络 GIF，无需 PIL/requests）
+streamlit
+pandas

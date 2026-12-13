@@ -1,0 +1,9 @@
+# Fit-Tailor 主题配置：深色运动风（Slate 灰蓝系，护眼且高级）
+# 通过 Streamlit 原生主题配置实现深色底 + 活力橙主色，无需手写大量 CSS
+
+[theme]
+base = "dark"
+primaryColor = "#FF6B00"
+backgroundColor = "#111827"
+secondaryBackgroundColor = "#1F2937"
+textColor = "#E0E0E0"
