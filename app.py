@@ -403,91 +403,206 @@ def render_paginator(total_pages: int, current: int) -> None:
 
 
 # ===========================================================================
-# 今日训练计划：去重 + 正式剔除 stretch + 随机组合
+# 今日训练计划：固定三阶段（热身 → 正式训练 → 放松拉伸）
 # ===========================================================================
-def build_plan(plan_pool: list):
+# 热身动态激活词 / 放松静态拉伸词
+WARMUP_DYNAMIC_WORDS = (
+    "circle", "mobility", "warm", "step", "twist",
+    "swing", "rotation", "bend", "jump",
+)
+COOLDOWN_STRETCH_WORDS = (
+    "stretch", "relax", "yoga", "roll", "hang", "lateral bend",
+)
+# 热身/放松回退时的兜底部位
+FALLBACK_PARTS = ("waist", "upper legs", "back", "chest")
+
+
+def _is_bodyweight(ex: dict) -> bool:
+    """是否为徒手/无器械动作（热身、放松仅使用徒手动作）。"""
+    return ex.get("equipment") == "body weight"
+
+
+def _has_keyword(ex: dict, words) -> bool:
+    """动作英文名是否包含任一关键词。"""
+    name = (ex.get("name") or "").lower()
+    return any(w in name for w in words)
+
+
+def _phase_pools(all_data: list, body_part_key: str, words, excluded_ids: set) -> list:
     """
-    基于当前筛选结果 plan_pool 随机生成今日训练计划（去重，不重复）。
+    构建热身/放松的四级回退候选池（按优先级，均为徒手动作）。
 
-    候选池 plan_pool 严格等于动作库当前的筛选结果（已按器械+部位双重过滤），
-    绝不从全库乱取带其他器械的动作来凑数，确保计划与用户筛选条件一致。
+    Level 1：当前部位 + 徒手 + 关键词；
+    Level 2：当前部位 + 徒手（轻量，不限词）；
+    Level 3：waist/upper legs/back/chest + 徒手 + 关键词；
+    Level 4：全库徒手 + 关键词（活动度/拉伸）。
+    """
+    seen = set(excluded_ids)
 
-    规则：
-      - 正式训练（3-4 个）：从 plan_pool 中剔除 stretch 静态拉伸动作，保证动态发力；
-      - 热身（2 个）：plan_pool 中名字含 stretch/circle 的动作，且不与正式重复；
-      - 放松（2 个）：plan_pool 中名字含 stretch 的动作，且不与前述重复。
-    三组通过 selected 集合严格去重。
+    def in_current_part(ex):
+        # 选「全部」时不限部位
+        return body_part_key is None or ex.get("body_part") == body_part_key
 
-    兜底：若 plan_pool 少于 6 个，不足以凑齐一套完整计划，返回 None，
-    由调用方提示用户放宽筛选条件。
+    lvl1 = [
+        ex for ex in all_data
+        if _is_bodyweight(ex) and in_current_part(ex)
+        and _has_keyword(ex, words) and ex["id"] not in seen
+    ]
+    lvl2 = [
+        ex for ex in all_data
+        if _is_bodyweight(ex) and in_current_part(ex) and ex["id"] not in seen
+    ]
+    lvl3 = [
+        ex for ex in all_data
+        if _is_bodyweight(ex) and ex.get("body_part") in FALLBACK_PARTS
+        and _has_keyword(ex, words) and ex["id"] not in seen
+    ]
+    lvl4 = [
+        ex for ex in all_data
+        if _is_bodyweight(ex) and _has_keyword(ex, words) and ex["id"] not in seen
+    ]
+    return [lvl1, lvl2, lvl3, lvl4]
 
-    Args:
-        plan_pool: 已按器械+部位过滤的动作列表（即动作库当前筛选结果）。
+
+def _pick_phase(all_data: list, body_part_key: str, words, need: int,
+                excluded_ids: set) -> list:
+    """按四级回退优先级凑够 need 个动作，按 id 去重，仅返回徒手动作。"""
+    picked = []
+    seen = set(excluded_ids)
+    for lvl in _phase_pools(all_data, body_part_key, words, seen):
+        if len(picked) >= need:
+            break
+        candidates = [ex for ex in lvl if ex["id"] not in seen]
+        random.shuffle(candidates)
+        take = min(need - len(picked), len(candidates))
+        for ex in candidates[:take]:
+            picked.append(ex)
+            seen.add(ex["id"])
+    return picked
+
+
+def _pick_formal(plan_pool: list, need: int = 4, min_need: int = 3):
+    """
+    从当前筛选结果中选 3—4 个正式训练动作，优先不同 name_cn。
+
+    - 候选池不足 3 个：返回全部候选（不混入其他器械），并返回提示标记；
+    - 优先选取 name_cn 互不相同的动作；
+    - 去重后仍不足时补入同名动作（计划渲染时用英文名/部位区分展示）。
 
     Returns:
-        含 warmup / formal / cooldown 的字典；候选池不足时返回 None。
+        (动作列表, 是否动作较少需提示)
     """
-    # 兜底：候选池太少，无法凑齐完整计划
-    if len(plan_pool) < 6:
-        return None
+    candidates = list(plan_pool)
+    if len(candidates) < min_need:
+        return list(candidates), True
 
+    # 优先不同 name_cn
+    seen_names = set()
+    unique = []
+    for ex in candidates:
+        name_cn = ex.get("name_cn", "")
+        if name_cn not in seen_names:
+            seen_names.add(name_cn)
+            unique.append(ex)
+
+    if len(unique) >= min_need:
+        random.shuffle(unique)
+        return unique[:min(need, len(unique))], False
+
+    # 去重后不足，补入同名动作（保持去重 id）
+    result = list(unique)
+    seen_ids = {ex["id"] for ex in result}
+    for ex in candidates:
+        if len(result) >= need:
+            break
+        if ex["id"] not in seen_ids:
+            result.append(ex)
+            seen_ids.add(ex["id"])
+    return result, False
+
+
+def build_plan(plan_pool: list, all_data: list, body_part_key: str) -> dict:
+    """
+    生成今日训练计划，固定三阶段：热身 → 正式训练 → 放松拉伸。
+
+    Args:
+        plan_pool: 当前筛选结果（已按器械+部位过滤），仅用于正式训练。
+        all_data: 全量本地化动作数据，供热身/放松回退选取徒手动作。
+        body_part_key: 当前选中的身体部位英文 key（选「全部」时为 None）。
+
+    Returns:
+        含 warmup / formal / cooldown / formal_warning 的字典。三阶段始终
+        存在（即使某阶段为空列表），渲染时三标题均会显示。
+    """
     selected = set()
 
-    # 1. 正式训练：从候选池剔除 stretch 静态拉伸动作，保证动态发力
-    formal_pool = [
-        ex for ex in plan_pool
-        if "stretch" not in ex["name"].lower() and ex["id"] not in selected
-    ]
-    formal = random.sample(formal_pool, min(4, len(formal_pool)))
+    # 1. 正式训练：严格从当前筛选结果选取，优先不同 name_cn
+    formal, formal_short = _pick_formal(plan_pool)
     for ex in formal:
         selected.add(ex["id"])
 
-    # 2. 热身：候选池中含 stretch/circle，排除已选
-    warmup_pool = [
-        ex for ex in plan_pool
-        if ex["id"] not in selected
-        and ("stretch" in ex["name"].lower() or "circle" in ex["name"].lower())
-    ]
-    warmup = random.sample(warmup_pool, min(2, len(warmup_pool)))
+    # 2. 热身（2 个）：仅徒手，四级回退，排除已选，不出现当前器械
+    warmup = _pick_phase(all_data, body_part_key, WARMUP_DYNAMIC_WORDS, 2, selected)
     for ex in warmup:
         selected.add(ex["id"])
 
-    # 3. 放松：候选池中含 stretch，排除已选
-    cooldown_pool = [
-        ex for ex in plan_pool
-        if ex["id"] not in selected
-        and "stretch" in ex["name"].lower()
-    ]
-    cooldown = random.sample(cooldown_pool, min(2, len(cooldown_pool)))
+    # 3. 放松拉伸（2 个）：仅徒手，四级回退，排除已选，尽量不与热身重复
+    cooldown = _pick_phase(all_data, body_part_key, COOLDOWN_STRETCH_WORDS, 2, selected)
 
-    return {"warmup": warmup, "formal": formal, "cooldown": cooldown}
+    return {
+        "warmup": warmup,
+        "formal": formal,
+        "cooldown": cooldown,
+        "formal_warning": "当前筛选下正式训练动作较少" if formal_short else None,
+    }
 
 
 def render_plan(plan: dict) -> None:
-    """以紧凑 Flex 时间轴渲染今日训练计划（热身/放松代号 R，正式为 01/02/03）。"""
+    """
+    固定渲染三阶段：热身 → 正式训练 → 放松拉伸，三标题始终显示，不整段消失。
+
+    热身/放松代号 R，正式为 01/02/03；正式训练中 name_cn 重复的动作，
+    渲染时补充英文名做区分。
+    """
     sections = [
-        ("热身", plan["warmup"], "R", "2组 × 10次"),
-        ("正式训练", plan["formal"], "序号", "3组 × 12次"),
-        ("放松拉伸", plan["cooldown"], "R", "2组 × 15次"),
+        ("热身", plan.get("warmup", []), "R", "2组 × 10次", False),
+        ("正式训练", plan.get("formal", []), "序号", "3组 × 12次", True),
+        ("放松拉伸", plan.get("cooldown", []), "R", "2组 × 15次", False),
     ]
-    for title, actions, label_mode, sets in sections:
-        if not actions:
-            continue
+
+    # 正式训练中 name_cn 重复的，展示时补充英文名区分
+    formal = plan.get("formal", [])
+    dup_names = {
+        name_cn for name_cn in (ex.get("name_cn", "") for ex in formal)
+        if sum(1 for e in formal if e.get("name_cn") == name_cn) > 1
+    }
+
+    for title, actions, label_mode, sets, is_formal in sections:
+        # 三阶段标题始终显示
         st.markdown(
             f'<div style="color:#FF6B00;font-weight:700;'
             f'padding:8px 2px 4px;margin-top:8px;">{title}</div>',
             unsafe_allow_html=True,
         )
+        # 正式训练动作较少提示
+        if is_formal and plan.get("formal_warning"):
+            st.warning(plan["formal_warning"])
+        if not actions:
+            st.caption("暂无推荐动作")
+            continue
         for i, ex in enumerate(actions, 1):
             label = f"0{i}" if label_mode == "序号" else "R"
             c_main, c_btn = st.columns([5, 1], gap="small")
             with c_main:
+                ex_name = ex["name_cn"]
+                if is_formal and ex_name in dup_names:
+                    ex_name = f"{ex_name}（{ex['name'].lower()}）"
                 st.markdown(
                     f'<div style="display:flex;justify-content:space-between;'
                     f'align-items:center;padding:8px 4px;'
                     f'border-bottom:1px solid #333;">'
                     f'<div><b style="color:#FF6B00;">{label}</b> &nbsp; '
-                    f'{ex["name_cn"]} · {ex["body_part_cn"]}</div>'
+                    f'{ex_name} · {ex["body_part_cn"]}</div>'
                     f'<div style="color:#9CA3AF;">💡 {sets}</div>'
                     f'</div>',
                     unsafe_allow_html=True,
@@ -643,26 +758,22 @@ def main() -> None:
     with tab2:
         st.subheader("今日训练计划")
         if st.button("✨ 一键生成今日训练计划", type="primary", key="gen_plan"):
-            # 严格使用当前筛选结果 plan_pool 作为候选池，不从全库乱取
+            # 正式训练严格使用当前筛选结果 plan_pool；热身/放松从全库徒手动作回退选取
             plan_pool = st.session_state.get("_plan_pool", [])
-            st.session_state["today_plan"] = build_plan(plan_pool)
-            st.session_state["_plan_gen_attempted"] = True
+            st.session_state["today_plan"] = build_plan(plan_pool, data, selected_bp_key)
 
         plan = st.session_state["today_plan"]
         if plan:
             render_plan(plan)
-            # 底部重新生成：随机产出另一套组合（仅基于当前 plan_pool）
+            # 底部重新生成：在当前合法候选池内重新采样，保持三阶段完整与去重
             def _regen_plan() -> None:
                 pool = st.session_state.get("_plan_pool", [])
-                st.session_state["today_plan"] = build_plan(pool)
+                st.session_state["today_plan"] = build_plan(pool, data, selected_bp_key)
 
             # 按钮上方注入留白，避免与上方「放松拉伸」列表过于拥挤
             st.markdown('<div style="margin-top:30px;"></div>', unsafe_allow_html=True)
             st.button("🔄 重新生成推荐方案", key="regen_plan",
                       on_click=_regen_plan, type="primary")
-        elif st.session_state.get("_plan_gen_attempted"):
-            # 已尝试生成但候选池不足
-            st.warning("当前筛选条件下的动作太少，不足以生成完整计划，请尝试放宽筛选条件哦~")
         else:
             st.info("选择左侧器械与部位后，点击上方按钮生成今日训练计划。")
 

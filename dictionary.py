@@ -187,6 +187,8 @@ NAME_MAP = {
     "skater hops":                       "滑冰跳",
     "ski step":                          "滑雪步",
     "star jump":                         "星星跳",
+    "band horizontal pallof press":      "弹力带水平帕洛夫推举",
+    "band vertical pallof press":        "弹力带垂直帕洛夫推举",
 }
 
 # 3.2 通用健身术语分词翻译表：translate_name 据此将 name 拆分翻译。
