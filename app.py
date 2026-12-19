@@ -153,7 +153,7 @@ def load_localized_data(data_path: str) -> list:
 
 
 # ===========================================================================
-# GIF 渲染：网络 URL + st.image（适配 Streamlit Cloud 部署，云端无本地文件）
+# GIF 渲染：统一 HTML 白色画框容器（卡片与详情弹窗共用，不再混用 st.image）
 # ===========================================================================
 # 原数据集的 GitHub 原始文件托管前缀（images/ 与 videos/ 均托管于此）
 GITHUB_RAW_BASE = "https://raw.githubusercontent.com/hasaneyldrm/exercises-dataset/main/"
@@ -175,22 +175,46 @@ def format_url(path: str) -> str:
     return GITHUB_RAW_BASE + path.lstrip("/")
 
 
-def render_gif_box(ex: dict) -> None:
+def render_gif_box(ex: dict, zoom: bool = False) -> None:
     """
-    用 st.image 渲染网络 GIF 动图，带异常容错，防止网络加载失败导致页面崩溃。
+    统一动图渲染：白色圆角画框容器内居中展示网络 GIF（卡片与详情弹窗共用）。
 
-    gif_url 经 format_url 转为完整网络 URL，直接交给 st.image 渲染；
-    若加载异常，显示警告而非让整页崩溃。
+    所有动图统一使用 HTML 渲染，不再混用 st.image：
+      - 外层 div：固定 220px 高白底圆角框，flex 居中，透明背景 GIF 显示在白框内，
+        避免出现深色背景；
+      - 内层 img：object-fit:contain 等比缩放居中，保留动画、不转 base64、不裁剪四肢；
+      - 加载失败时优雅降级为提示文案，不致整页异常；
+      - zoom=True 时对原始画布留白过大的少数动作做轻微缩放（scale(1.1)），无法自动
+        判断时保持默认居中，优先保证所有卡片容器尺寸一致。
+
+    Args:
+        ex: 单条动作记录（dict），需含 gif_url 与 name_cn 字段。
+        zoom: 是否对留白过大的 GIF 做轻微放大，默认 False（保持居中，保证一致）。
     """
     gif_url = format_url(ex.get("gif_url", ""))
     if not gif_url:
         st.caption("（动图暂缺）")
         return
-    try:
-        # width="stretch" 等价于 use_container_width=True，让动图充满卡片宽度
-        st.image(gif_url, width="stretch", alt=ex["name_cn"])
-    except Exception:
-        st.warning("图片加载失败，请检查网络")
+
+    # 留白过大的 GIF 轻微放大；无法自动判断时保持 object-fit:contain 居中
+    scale_style = "transform:scale(1.1);transform-origin:center;" if zoom else ""
+    img_style = (
+        f"max-width:100%;max-height:100%;width:auto;height:auto;"
+        f"object-fit:contain;{scale_style}"
+    )
+    html = (
+        '<div style="width:100%;height:220px;background:#ffffff;'
+        'border-radius:10px;display:flex;align-items:center;'
+        'justify-content:center;overflow:hidden;">'
+        f'<img src="{gif_url}" style="{img_style}" '
+        f'alt="{ex["name_cn"]}" loading="lazy" '
+        "onerror=\"this.style.display='none';"
+        "this.nextElementSibling.style.display='flex'\">"
+        '<div style="display:none;color:#9CA3AF;font-size:0.85em;">'
+        '动图加载失败，请检查网络</div>'
+        '</div>'
+    )
+    st.markdown(html, unsafe_allow_html=True)
 
 
 # ===========================================================================
@@ -256,63 +280,76 @@ else:
 
 
 # ===========================================================================
-# 卡片文本层级排版（独立函数，居左对齐）
+# 卡片文本层级排版（统一固定最小高度 + 行数裁剪，保证三列高度对齐）
 # ===========================================================================
 def render_card_text(ex: dict) -> None:
     """
-    卡片内部严格文本层级排版（居左对齐）。
+    卡片文本区统一排版（居左对齐），固定最小高度 + 行数裁剪，超出省略。
 
-    第一行：灰色小字 [器械] · [部位]；
-    第二行：大号加粗中文动作名；
-    第三行：浅灰小写英文原名（用户要求展示）；
-    第四行：主练 | 协同（无协同则留空）。
+    文本层级：
+      - 顶部信息行：器械 · 部位（固定最小高度，单行）；
+      - 中文标题：最多 2 行，超出省略；
+      - 英文副标题：最多 1 行，超出省略；
+      - 肌肉行：主练 | 协同，最多 2 行，超出省略。
+
+    通过固定最小高度与 line-clamp 约束，保证不同卡片文本区高度一致、不发生漂移。
     """
-    # 第一行：器械 · 部位
+    # 第一行：器械 · 部位（固定最小高度，单行）
     st.markdown(
-        f'<div style="color:#9CA3AF;font-size:0.82em;">'
+        f'<div style="color:#9CA3AF;font-size:0.82em;'
+        f'min-height:1.4em;line-height:1.4;">'
         f'{ex["equipment_cn"]} · {ex["body_part_cn"]}</div>',
         unsafe_allow_html=True,
     )
-    # 第二行：中文动作名（大号加粗）
+    # 第二行：中文动作名（最多 2 行，超出省略）
     st.markdown(
         f'<div style="color:#F9FAFB;font-size:1.2em;font-weight:700;'
-        f'margin:2px 0;">{ex["name_cn"]}</div>',
+        f'margin:3px 0;line-height:1.3;min-height:2.6em;'
+        f'display:-webkit-box;-webkit-box-orient:vertical;'
+        f'-webkit-line-clamp:2;overflow:hidden;">{ex["name_cn"]}</div>',
         unsafe_allow_html=True,
     )
-    # 第三行：英文原名（浅灰小写，用户要求的展示）
+    # 第三行：英文原名（最多 1 行，超出省略）
     st.markdown(
-        f'<div style="color:#6B7280;font-size:0.72em;font-style:italic;">'
+        f'<div style="color:#6B7280;font-size:0.72em;font-style:italic;'
+        f'line-height:1.4;min-height:1.4em;'
+        f'display:-webkit-box;-webkit-box-orient:vertical;'
+        f'-webkit-line-clamp:1;overflow:hidden;">'
         f'{ex["name"].lower()}</div>',
         unsafe_allow_html=True,
     )
-    # 第四行：主练 | 协同
+    # 第四行：主练 | 协同（最多 2 行，超出省略）
     syn = ex.get("secondary_muscles_cn", "")
     syn_part = f" | 协同: {syn}" if syn else ""
     st.markdown(
-        f'<div style="color:#D1D5DB;font-size:0.82em;margin-top:3px;">'
+        f'<div style="color:#D1D5DB;font-size:0.82em;margin-top:4px;'
+        f'line-height:1.4;min-height:1.4em;'
+        f'display:-webkit-box;-webkit-box-orient:vertical;'
+        f'-webkit-line-clamp:2;overflow:hidden;">'
         f'主练: {ex["target_cn"]}{syn_part}</div>',
         unsafe_allow_html=True,
     )
 
 
 # ===========================================================================
-# 动作卡片渲染（三列布局，图像充满卡片宽度）
+# 动作卡片渲染（三列布局，统一卡片格式：文本区/GIF/展开器/按钮行对齐一致）
 # ===========================================================================
 def render_card(col, ex: dict) -> None:
     """
-    在给定列容器中渲染单个动作卡片。
+    在给定列容器中渲染单个动作卡片（统一卡片格式）。
 
-    结构：文本层级 → GIF（st.image 充满宽度）→ 📖动作指导 → 收藏/详情按钮。
+    结构：文本区（固定高度/行数裁剪）→ 统一 GIF 画框 → 📖动作指导（固定于底部）
+          → 收藏/详情按钮行（等宽对齐、间距一致，避免某列漂移）。
     """
     # key 前缀 fitbox_ 用于 CSS 选中卡片样式；key 含 id 保证唯一
     with col.container(border=True, key=f"fitbox_card_{ex['id']}"):
-        # 文本层级排版
+        # 文本区：统一高度与行数裁剪
         render_card_text(ex)
 
         # GIF：统一白色画框容器渲染，固定高度、等比缩放居中，所有卡片视觉一致
         render_gif_box(ex)
 
-        # 动作指导：折叠展示中文步骤
+        # 动作指导：折叠展示中文步骤，固定在卡片底部区域
         steps = (ex.get("instruction_steps") or {}).get("zh", [])
         with st.expander("📖 动作指导"):
             if steps:
@@ -320,17 +357,19 @@ def render_card(col, ex: dict) -> None:
             else:
                 st.caption("暂无指导步骤")
 
-        # 收藏 / 详情 按钮并排
-        c1, c2 = col.columns(2)
-        with c1:
+        # 收藏 / 详情 按钮行：等宽对齐、间距一致，避免某列漂移
+        st.markdown('<div style="height:8px;"></div>', unsafe_allow_html=True)
+        btn_c1, btn_c2 = col.columns(2, gap="small")
+        with btn_c1:
             st.button(
                 _fav_label(ex),
                 key=f"fav_{ex['id']}",
                 on_click=_toggle_fav,
                 args=[ex["id"]],
+                width="stretch",
             )
-        with c2:
-            if st.button("详情", key=f"detail_{ex['id']}"):
+        with btn_c2:
+            if st.button("详情", key=f"detail_{ex['id']}", width="stretch"):
                 show_detail(ex)
 
 

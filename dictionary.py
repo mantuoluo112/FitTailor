@@ -175,10 +175,18 @@ NAME_MAP = {
     "russian twist":                     "俄罗斯转体",
     "bicycle crunch":                    "自行车卷腹",
     "v-up":                              "V字起身",
-    "mountain climber":                  "登山者",
+    "mountain climber":                  "登山跑",
     "burpee":                            "波比跳",
     "jump squat":                       "跳跃深蹲",
     "alternate forward lunge":           "交替前弓步",
+    "astride jumps":                     "分腿开合跳",
+    "back and forth step":               "前后踏步",
+    "bear crawl":                        "熊爬",
+    "jack burpee":                       "开合波比",
+    "jack jump":                         "开合跳",
+    "skater hops":                       "滑冰跳",
+    "ski step":                          "滑雪步",
+    "star jump":                         "星星跳",
 }
 
 # 3.2 通用健身术语分词翻译表：translate_name 据此将 name 拆分翻译。
